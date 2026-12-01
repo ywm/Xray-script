@@ -736,22 +736,61 @@ remove_xray()
 }
 remove_nginx()
 {
+    local mode="${1:-}"
+    local backup_dir=""
     safe_stop nginx
     safe_disable nginx
     rm -rf $nginx_service
     systemctl daemon-reload
     if [ -d "${nginx_prefix}" ]; then
-        # 保留 custom.d 和 certs，其余删除
-        mkdir -p /tmp/nginx_custom_backup
-        mv "${nginx_prefix}/custom.d" /tmp/nginx_custom_backup/ 2>/dev/null
-        mv "${nginx_prefix}/certs" /tmp/nginx_custom_backup/ 2>/dev/null
+        # 始终保留 custom.d 和 certs；非彻底卸载(--purge)时一并保留订阅与分享相关数据
+        backup_dir="$(mktemp -d /tmp/nginx_custom_backup.XXXXXX)"
+        if [ -e "${nginx_prefix}/custom.d" ]; then
+            mv "${nginx_prefix}/custom.d" "${backup_dir}/"
+        fi
+        if [ -e "${nginx_prefix}/certs" ]; then
+            mv "${nginx_prefix}/certs" "${backup_dir}/"
+        fi
+        if [ "$mode" != "--purge" ]; then
+            if [ -e "${nginx_prefix}/sub_token.txt" ]; then
+                mv "${nginx_prefix}/sub_token.txt" "${backup_dir}/"
+            fi
+            if [ -e "${nginx_prefix}/share_links.txt" ]; then
+                mv "${nginx_prefix}/share_links.txt" "${backup_dir}/"
+            fi
+            if [ -e "${nginx_prefix}/qrcodes" ]; then
+                mv "${nginx_prefix}/qrcodes" "${backup_dir}/"
+            fi
+            if [ -e "${nginx_prefix}/html/subs" ]; then
+                mv "${nginx_prefix}/html/subs" "${backup_dir}/subs"
+            fi
+        fi
 
         rm -rf "${nginx_prefix}"
 
         mkdir -p "${nginx_prefix}"
-        mv /tmp/nginx_custom_backup/custom.d "${nginx_prefix}/" 2>/dev/null
-        mv /tmp/nginx_custom_backup/certs "${nginx_prefix}/" 2>/dev/null
-        rm -rf /tmp/nginx_custom_backup
+        if [ -e "${backup_dir}/custom.d" ]; then
+            mv "${backup_dir}/custom.d" "${nginx_prefix}/"
+        fi
+        if [ -e "${backup_dir}/certs" ]; then
+            mv "${backup_dir}/certs" "${nginx_prefix}/"
+        fi
+        if [ "$mode" != "--purge" ]; then
+            if [ -e "${backup_dir}/sub_token.txt" ]; then
+                mv "${backup_dir}/sub_token.txt" "${nginx_prefix}/"
+            fi
+            if [ -e "${backup_dir}/share_links.txt" ]; then
+                mv "${backup_dir}/share_links.txt" "${nginx_prefix}/"
+            fi
+            if [ -e "${backup_dir}/qrcodes" ]; then
+                mv "${backup_dir}/qrcodes" "${nginx_prefix}/"
+            fi
+            if [ -e "${backup_dir}/subs" ]; then
+                mkdir -p "${nginx_prefix}/html"
+                mv "${backup_dir}/subs" "${nginx_prefix}/html/"
+            fi
+        fi
+        rm -rf "${backup_dir}"
     fi
     nginx_is_installed=0
     is_installed=0
@@ -3266,6 +3305,7 @@ worker_processes  auto;
 worker_rlimit_nofile 65535;
 
 #error_log  logs/error.log;
+error_log ${nginx_prefix}/logs/error.log crit;
 google_perftools_profiles /dev/shm/nginx/tcmalloc/tcmalloc;
 
 events {
@@ -3280,7 +3320,13 @@ stream {
                           '\$bytes_sent \$bytes_received '
                           '\$session_time';
 
-    access_log ${nginx_prefix}/logs/stream_access.log stream_log buffer=128k flush=3s;
+    map \$status \$log_stream_session {
+        200     0;
+        default 1;
+    }
+
+    #access_log ${nginx_prefix}/logs/stream_access.log stream_log buffer=128k flush=3s;
+    access_log ${nginx_prefix}/logs/stream_access.log stream_log buffer=128k flush=3s if=\$log_stream_session;
 
     # Stream 层 GeoIP2 封禁
     geoip2 /usr/local/share/GeoIP2/GeoLite2-Country.mmdb {
@@ -3341,6 +3387,9 @@ stream {
 http {
     include       mime.types;
     default_type  application/octet-stream;
+
+    #access_log ${nginx_prefix}/logs/access.log combined;
+    access_log off;
     
     sendfile        on;
     keepalive_timeout  65;
@@ -3556,7 +3605,7 @@ config_xray()
     "log": {
         "logLevel": "warning",
         "error": "/var/log/xray/error.log",
-        "access": "/var/log/xray/access.log"
+        "access": "none"
     }
 }
 EOF
@@ -6840,7 +6889,7 @@ start_menu()
             check_important_dependence_installed ca-certificates ca-certificates
             check_important_dependence_installed curl curl
             remove_xray
-            remove_nginx
+            remove_nginx --purge
             remove_php
             remove_cloudreve
             $HOME/.acme.sh/acme.sh --uninstall 2>/dev/null
