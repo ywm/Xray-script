@@ -2908,8 +2908,22 @@ EOF
 
 install_geodata() {
     mkdir -p /usr/local/share/xray
-    wget -O /usr/local/share/xray/geoip.dat https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat
-    wget -O /usr/local/share/xray/geosite.dat https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat
+    local geoip_tmp="/usr/local/share/xray/geoip.dat.tmp"
+    local geosite_tmp="/usr/local/share/xray/geosite.dat.tmp"
+    if wget -O "$geoip_tmp" https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat && [ -s "$geoip_tmp" ]; then
+        mv -f "$geoip_tmp" /usr/local/share/xray/geoip.dat
+    else
+        rm -f "$geoip_tmp"
+        red "geoip.dat 下载失败！"
+        return 1
+    fi
+    if wget -O "$geosite_tmp" https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat && [ -s "$geosite_tmp" ]; then
+        mv -f "$geosite_tmp" /usr/local/share/xray/geosite.dat
+    else
+        rm -f "$geosite_tmp"
+        red "geosite.dat 下载失败！"
+        return 1
+    fi
     green "Xray geodata 已下载完成"
 }
 
@@ -2918,15 +2932,161 @@ install_geoip2_database() {
     mkdir -p /usr/local/share/GeoIP2
     local db_dir="/usr/local/share/GeoIP2"
     local db_file="${db_dir}/GeoLite2-Country.mmdb"
+    local db_tmp="${db_file}.tmp"
 
-    if ! wget -O "${db_file}" "https://github.com/Loyalsoldier/geoip/releases/latest/download/Country.mmdb"; then
+    if ! wget -O "${db_tmp}" "https://github.com/Loyalsoldier/geoip/releases/latest/download/Country.mmdb" || [ ! -s "${db_tmp}" ]; then
+        rm -f "${db_tmp}"
         red    "GeoLite2 数据库下载失败！"
         yellow "请手动下载并放到: ${db_file}"
         yellow "按回车键继续..."
         read -r -s -n 1 || true
         return 1
     fi
+    mv -f "${db_tmp}" "${db_file}"
     green "GeoLite2 数据库已安装到: ${db_file}"
+}
+
+install_geodata_updater_script() {
+    local updater="/usr/local/bin/update-xray-geodata.sh"
+    cat > "$updater" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+
+LOG_FILE="/var/log/xray-geodata-update.log"
+XRAY_DIR="/usr/local/share/xray"
+GEOIP2_DIR="/usr/local/share/GeoIP2"
+NGINX_BIN="${nginx_prefix}/sbin/nginx"
+
+log() {
+    printf '[%s] %s\n' "\$(date '+%Y-%m-%d %H:%M:%S')" "\$1" | tee -a "\$LOG_FILE"
+}
+
+download_and_replace() {
+    local url="\$1"
+    local target="\$2"
+    local tmp="\${target}.tmp"
+    local old_hash="" new_hash=""
+
+    mkdir -p "\$(dirname "\$target")"
+    if ! wget -q --timeout=30 --tries=3 -O "\$tmp" "\$url" || [ ! -s "\$tmp" ]; then
+        rm -f "\$tmp"
+        log "ERROR: 下载失败，保留原文件: \$target"
+        return 2
+    fi
+
+    [ -f "\$target" ] && old_hash="\$(sha256sum "\$target" | awk '{print \$1}')"
+    new_hash="\$(sha256sum "\$tmp" | awk '{print \$1}')"
+
+    if [ "\$old_hash" = "\$new_hash" ]; then
+        rm -f "\$tmp"
+        log "INFO: 无变化，跳过替换: \$target"
+        return 0
+    fi
+
+    mv -f "\$tmp" "\$target"
+    log "INFO: 已更新: \$target"
+    return 10
+}
+
+xray_changed=0
+nginx_changed=0
+rc=0
+
+download_and_replace "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat" "\${XRAY_DIR}/geoip.dat" || rc=\$?
+[ "\$rc" -eq 10 ] && xray_changed=1
+
+rc=0
+download_and_replace "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat" "\${XRAY_DIR}/geosite.dat" || rc=\$?
+[ "\$rc" -eq 10 ] && xray_changed=1
+
+rc=0
+download_and_replace "https://github.com/Loyalsoldier/geoip/releases/latest/download/Country.mmdb" "\${GEOIP2_DIR}/GeoLite2-Country.mmdb" || rc=\$?
+[ "\$rc" -eq 10 ] && nginx_changed=1
+
+if [ "\$nginx_changed" -eq 1 ] && systemctl -q is-active nginx; then
+    if "\$NGINX_BIN" -t >/dev/null 2>&1; then
+        systemctl reload nginx && log "INFO: Nginx 已平滑重载 (reload)"
+    else
+        log "ERROR: Nginx 配置校验失败，跳过重载"
+    fi
+fi
+
+if [ "\$xray_changed" -eq 1 ] && systemctl -q is-active xray; then
+    systemctl restart xray && log "INFO: Xray 已重启以加载新 geodata"
+fi
+
+if [ "\$nginx_changed" -eq 0 ] && [ "\$xray_changed" -eq 0 ]; then
+    log "INFO: 数据库均无更新，无需重载/重启服务"
+fi
+EOF
+    chmod 755 "$updater"
+}
+
+manage_geodata_update() {
+    local updater="/usr/local/bin/update-xray-geodata.sh"
+    local log_file="/var/log/xray-geodata-update.log"
+    local cron_tag="# xray-geodata-auto-update"
+    local cron_job="0 4 * * 0 ${updater} >/dev/null 2>&1 ${cron_tag}"
+
+    while true; do
+        local cron_status="未开启"
+        if crontab -l 2>/dev/null | grep -Fq "$cron_tag"; then
+            cron_status="已开启 (每周日 04:00)"
+        fi
+
+        echo -e "\n\n"
+        tyblue "----------- Geo 数据库更新管理 -----------"
+        tyblue " 包含: geoip.dat / geosite.dat (Xray) + GeoLite2-Country.mmdb (Nginx)"
+        tyblue " 定时更新状态: ${cron_status}"
+        echo
+        tyblue " 1. 立即更新全部 Geo 数据库"
+        tyblue " 2. 开启每周自动定时更新 (每周日 04:00)"
+        tyblue " 3. 关闭自动定时更新"
+        tyblue " 4. 查看更新日志"
+        yellow " 0. 返回"
+        echo
+        purple " 说明: 仅在下载文件哈希发生变化时才操作服务："
+        purple "       - Nginx 使用 reload 平滑重载（不断现有连接）"
+        purple "       - Xray 需 restart 重启加载新规则"
+        echo
+
+        local sub_choice=""
+        while [[ ! "$sub_choice" =~ ^[0-4]$ ]]; do
+            read -p "您的选择是：" sub_choice
+        done
+
+        case "$sub_choice" in
+            0)
+                return 0
+                ;;
+            1)
+                install_geodata_updater_script
+                green "正在检查并更新 Geo 数据库..."
+                "$updater"
+                ;;
+            2)
+                if [ "$release" == "centos" ] || [ "$release" == "rhel" ] || [ "$release" == "fedora" ]; then
+                    check_important_dependence_installed "" "cronie"
+                else
+                    check_important_dependence_installed "cron" ""
+                fi
+                install_geodata_updater_script
+                (crontab -l 2>/dev/null | grep -Fv "$cron_tag" || true; echo "$cron_job") | crontab -
+                green "已开启每周日 04:00 自动更新 Geo 数据库！"
+                ;;
+            3)
+                (crontab -l 2>/dev/null | grep -Fv "$cron_tag" || true) | crontab -
+                green "已关闭 Geo 数据库自动定时更新！"
+                ;;
+            4)
+                if [ -f "$log_file" ]; then
+                    tail -n 30 "$log_file"
+                else
+                    yellow "暂无更新日志 (${log_file})"
+                fi
+                ;;
+        esac
+    done
 }
 
 #安装/更新Xray
@@ -6814,18 +6974,20 @@ start_menu()
     purple "         删除不必要的系统组件"
     tyblue "  25. 修复退格键问题"
     tyblue "  26. 修改dns"
+    tyblue "  27. 管理Geo数据库更新"
+    purple "         手动/定时更新 geosite、geoip 及 GeoLite2-Country.mmdb"
     yellow "  0. 退出脚本"
     echo
     echo
     
     local choice=""
-    while [[ ! "$choice" =~ ^(0|[1-9][0-9]*)$ ]] || ((choice>26))
+    while [[ ! "$choice" =~ ^(0|[1-9][0-9]*)$ ]] || ((choice>27))
     do
         read -p "您的选择是：" choice
     done
     
     # 权限检查
-    if (( choice==2 || (7<=choice&&choice<=9) || choice==13 || (15<=choice&&choice<=23) )) && [[ $is_installed -eq 0 ]]; then
+    if (( choice==2 || (7<=choice&&choice<=9) || choice==13 || (15<=choice&&choice<=23) || choice==27 )) && [[ $is_installed -eq 0 ]]; then
         red "请先安装Xray-REALITY+Web！"
         return 1
     fi
@@ -6913,6 +7075,8 @@ start_menu()
             remove_cloudreve
             $HOME/.acme.sh/acme.sh --uninstall 2>/dev/null
             rm -rf $HOME/.acme.sh
+            (crontab -l 2>/dev/null | grep -Fv "# xray-geodata-auto-update" || true) | crontab - 2>/dev/null || true
+            rm -f /usr/local/bin/update-xray-geodata.sh /var/log/xray-geodata-update.log
             green "删除完成！"
             ;;
         11)
@@ -6972,6 +7136,9 @@ start_menu()
             ;;
         26)
             change_dns
+            ;;
+        27)
+            manage_geodata_update
             ;;
         0)
             exit 0
