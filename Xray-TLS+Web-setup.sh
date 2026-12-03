@@ -910,18 +910,25 @@ get_config_info()
             fi
             # 如果密钥丢失或解析失败（为空），且 xray 二进制存在，尝试生成
             if { [ -z "$xhttp_encryption" ] || [ -z "$xhttp_decryption" ]; } && [ -f "/usr/local/bin/xray" ]; then
-                local temp_keys
+                local temp_keys vlessenc_section=""
                 temp_keys=$(/usr/local/bin/xray vlessenc 2>/dev/null || true)
-                if echo "$temp_keys" | grep -q 'X25519'; then
-                    xhttp_encryption="$(echo "$temp_keys" | sed -n '/X25519/,/^$/p' | grep '"encryption"' | cut -d : -f 2 | cut -d \" -f 2 | tr -d '[:space:]' || true)"
-                    xhttp_decryption="$(echo "$temp_keys" | sed -n '/X25519/,/^$/p' | grep '"decryption"' | cut -d : -f 2 | cut -d \" -f 2 | tr -d '[:space:]' || true)"
+                if echo "$temp_keys" | grep -q 'ML-KEM-768'; then
+                    vlessenc_section="$(echo "$temp_keys" | sed -n '/ML-KEM-768/,/^$/p')"
+                elif echo "$temp_keys" | grep -q 'X25519'; then
+                    vlessenc_section="$(echo "$temp_keys" | sed -n '/X25519/,/^$/p')"
+                fi
+                if [ -n "$vlessenc_section" ]; then
+                    xhttp_encryption="$(echo "$vlessenc_section" | grep '"encryption"' | head -n 1 | cut -d : -f 2 | cut -d \" -f 2 | tr -d '[:space:]' || true)"
+                    xhttp_decryption="$(echo "$vlessenc_section" | grep '"decryption"' | head -n 1 | cut -d : -f 2 | cut -d \" -f 2 | tr -d '[:space:]' || true)"
                     # 将提取出的干净密钥写入标准的 JSON 文件中，以便后续 jq 或 grep 可以正常解析
-                    cat > /usr/local/etc/xray/vlessenc_keys.json <<EOF
+                    if [ -n "$xhttp_encryption" ] && [ -n "$xhttp_decryption" ]; then
+                        cat > /usr/local/etc/xray/vlessenc_keys.json <<EOF
 {
   "encryption": "$xhttp_encryption",
   "decryption": "$xhttp_decryption"
 }
 EOF
+                    fi
                 fi
             fi
         fi
@@ -3210,7 +3217,7 @@ get_cert()
     if ! $HOME/.acme.sh/acme.sh --issue --dns dns_cf \
         -d "${main_domain}" \
         -d "*.${main_domain}" \
-        -k ec-256 --server letsencrypt --debug; then
+        -k ec-384 --server letsencrypt --debug; then
         
         red "泛域名证书申请失败！"
         red "请检查: 1. CF API Key/Email 是否正确; 2. 域名是否在当前 CF 账号下; 3. 网络是否通畅。"
@@ -4631,17 +4638,24 @@ install_update_xray_tls_web()
     mkdir -p /usr/local/etc/xray
     if [ -z "$xhttp_encryption" ] || [ -z "$xhttp_decryption" ]; then
         # 缺少密钥时（包括首次安装），使用新安装的 xray 生成密钥对并写入 JSON 文件
-        local temp_keys
+        local temp_keys vlessenc_section=""
         temp_keys=$(/usr/local/bin/xray vlessenc 2>/dev/null || true)
-        if echo "$temp_keys" | grep -q 'X25519'; then
-            xhttp_encryption="$(echo "$temp_keys" | sed -n '/X25519/,/^$/p' | grep '"encryption"' | cut -d : -f 2 | cut -d \" -f 2 | tr -d '[:space:]' || true)"
-            xhttp_decryption="$(echo "$temp_keys" | sed -n '/X25519/,/^$/p' | grep '"decryption"' | cut -d : -f 2 | cut -d \" -f 2 | tr -d '[:space:]' || true)"
-            cat > /usr/local/etc/xray/vlessenc_keys.json <<EOF
+        if echo "$temp_keys" | grep -q 'ML-KEM-768'; then
+            vlessenc_section="$(echo "$temp_keys" | sed -n '/ML-KEM-768/,/^$/p')"
+        elif echo "$temp_keys" | grep -q 'X25519'; then
+            vlessenc_section="$(echo "$temp_keys" | sed -n '/X25519/,/^$/p')"
+        fi
+        if [ -n "$vlessenc_section" ]; then
+            xhttp_encryption="$(echo "$vlessenc_section" | grep '"encryption"' | head -n 1 | cut -d : -f 2 | cut -d \" -f 2 | tr -d '[:space:]' || true)"
+            xhttp_decryption="$(echo "$vlessenc_section" | grep '"decryption"' | head -n 1 | cut -d : -f 2 | cut -d \" -f 2 | tr -d '[:space:]' || true)"
+            if [ -n "$xhttp_encryption" ] && [ -n "$xhttp_decryption" ]; then
+                cat > /usr/local/etc/xray/vlessenc_keys.json <<EOF
 {
   "encryption": "$xhttp_encryption",
   "decryption": "$xhttp_decryption"
 }
 EOF
+            fi
         fi
     else
         # 升级且已存在密钥时，将之前载入的密钥重新写入文件。
@@ -4672,7 +4686,7 @@ EOF
         [ -e $HOME/.acme.sh/acme.sh ] && $HOME/.acme.sh/acme.sh --uninstall
         rm -rf $HOME/.acme.sh
         curl https://get.acme.sh | sh || { red "acme.sh 安装失败，请检查网络连接"; exit 1; }
-        $HOME/.acme.sh/acme.sh --register-account -ak ec-256 --server zerossl -m "my@example.com"
+        $HOME/.acme.sh/acme.sh --register-account -ak ec-384 --server zerossl -m "my@example.com"
 
         # 恢复证书申请信息
         if [ -d "$acme_backup_dir" ]; then
@@ -5005,7 +5019,7 @@ reinit_domain()
     # 重新安装 acme.sh
     green "重新安装 acme.sh..."
     curl https://get.acme.sh | sh
-    $HOME/.acme.sh/acme.sh --register-account -ak ec-256 --server zerossl -m "my@example.com"
+    $HOME/.acme.sh/acme.sh --register-account -ak ec-384 --server zerossl -m "my@example.com"
     $HOME/.acme.sh/acme.sh --upgrade --auto-upgrade
     
     # 申请新证书
