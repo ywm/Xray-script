@@ -6431,7 +6431,6 @@ proxies:
           - h2
         path: "${path}"
         host: "${xhttp_domain}"
-        encryption: "${xhttp_encryption:-none}"
         reuse-settings:
           max-concurrency: "${xhttp_xmux_max_concurrency}"
           max-connections: "${xhttp_xmux_max_connections}"
