@@ -6372,14 +6372,19 @@ EOF
 # =========================================================
 1. 普通 XHTTP（上下行同线路，最稳定推荐）：
 EOF
-    generate_vless_share_link 3 | head -n1 >> "$share_file"
+    local xhttp_links xhttp_link_normal xhttp_link_split
+    xhttp_links="$(generate_vless_share_link 3)"
+    xhttp_link_normal="${xhttp_links%%$'\n'*}"
+    xhttp_link_split="${xhttp_links##*$'\n'}"
+
+    printf '%s\n' "$xhttp_link_normal" >> "$share_file"
     
     cat >> "$share_file" << EOF
 
 2. 上下行分离 XHTTP（上行 IPv4 自己的服务器，下行 IPv6 公共节点）：
 
 EOF
-    generate_vless_share_link 3 | tail -n1 >> "$share_file"
+    printf '%s\n' "$xhttp_link_split" >> "$share_file"
     
     cat >> "$share_file" << EOF
 # ==================== 详细配置信息 ====================
