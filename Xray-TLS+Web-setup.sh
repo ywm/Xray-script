@@ -1559,24 +1559,19 @@ doupdate()
 #安装bbr
 install_bbr()
 {
-    #输出：latest_kernel_version 和 your_kernel_version
+    # 仅在用户主动查询时访问 Ubuntu 主线内核索引
     get_kernel_info()
     {
-        green "正在获取最新版本内核版本号。。。。(60内秒未获取成功自动跳过)"
-        your_kernel_version="$(uname -r | cut -d - -f 1)"
-        while [ ${your_kernel_version##*.} -eq 0 ]
-        do
-            your_kernel_version=${your_kernel_version%.*}
-        done
-        if ! timeout 60 wget -q -O "temp_kernel_version" "https://kernel.ubuntu.com/~kernel-ppa/mainline/"; then
+        green "正在查询 Ubuntu 主线内核版本（最多等待 60 秒）"
+        local kernel_index
+        if ! kernel_index=$(timeout 60 wget -q -O - "https://kernel.ubuntu.com/~kernel-ppa/mainline/"); then
             yellow "获取内核版本超时或失败，跳过内核检查"
             latest_kernel_version="error"
-            rm -f temp_kernel_version 2>/dev/null
             return 0
         fi
         local kernel_list=()
         local kernel_list_temp
-        kernel_list_temp=($(awk -F'\"v' '/v[0-9]/{print $2}' "temp_kernel_version" | cut -d '"' -f1 | cut -d '/' -f1 | sort -rV))
+        kernel_list_temp=($(awk -F'\"v' '/v[0-9]/{print $2}' <<< "$kernel_index" | cut -d '"' -f1 | cut -d '/' -f1 | sort -rV))
         if [ ${#kernel_list_temp[@]} -le 1 ]; then
             latest_kernel_version="error"
             return 1
@@ -1618,17 +1613,7 @@ install_bbr()
             done
         fi
         latest_kernel_version="${kernel_list[0]}"
-        if [[ "$release" == "ubuntu" ]] || [[ "$release" == "debian" ]] || [ $release == "deepin" ] || [[ "$release" == "other-debian" ]]; then
-            local rc_version
-            rc_version="$(uname -r | cut -d - -f 2)"
-            if [[ $rc_version =~ rc ]]; then
-                rc_version="${rc_version##*'rc'}"
-                your_kernel_version="${your_kernel_version}-rc${rc_version}"
-            fi
-            if uname -r | grep -q xanmod; then
-                your_kernel_version="${your_kernel_version}-xanmod"
-            fi
-        else
+        if [[ "$release" != ubuntu && "$release" != debian && "$release" != deepin && "$release" != other-debian ]]; then
             latest_kernel_version="${latest_kernel_version%%-*}"
         fi
     }
@@ -1769,35 +1754,8 @@ install_bbr()
             return 1
         fi
     }
-    enable_ecn()
-    {
-        if [[ ! -f /sys/module/tcp_bbr2/parameters/ecn_enable ]] || [ "$(sysctl net.ipv4.tcp_congestion_control | cut -d = -f 2 | awk '{print $1}')" != "bbr2" ]; then
-            red "请先开启bbr2！"
-            return 1
-        fi
-        if [ "$(cat /sys/module/tcp_bbr2/parameters/ecn_enable)" == "Y" ] && [ "$(sysctl net.ipv4.tcp_ecn | cut -d = -f 2 | awk '{print $1}')" == "1" ]; then
-            green "bbr2_ECN 已启用！"
-            tyblue "重启系统bbr2_ECN将自动关闭"
-            return 0
-        fi
-        tyblue "提示：bbr2_ECN 会在系统重启后自动关闭"
-        tyblue " 若重启系统，可以 运行脚本 -> 安装/更新bbr -> 启用bbr2_ECN 来重新启用bbr2_ECN"
-        yellow "按回车键以继续。。。"
-        read -r -s -n 1 || true
-        echo Y > /sys/module/tcp_bbr2/parameters/ecn_enable
-        sysctl net.ipv4.tcp_ecn=1
-        sleep 1s
-        if [ "$(cat /sys/module/tcp_bbr2/parameters/ecn_enable)" == "Y" ] && [ "$(sysctl net.ipv4.tcp_ecn | cut -d = -f 2 | awk '{print $1}')" == "1" ]; then
-            green "bbr2_ECN 已启用"
-            return 0
-        else
-            red "bbr2_ECN 启用失败"
-            return 1
-        fi
-    }
-    local your_kernel_version
-    local latest_kernel_version
-    get_kernel_info
+    local your_kernel_version latest_kernel_version=""
+    your_kernel_version=$(uname -r)
     if ! grep -q "#This file has been edited by Xray-TLS-Web-setup-script" /etc/sysctl.conf; then
         echo >> /etc/sysctl.conf
         echo "#This file has been edited by Xray-TLS-Web-setup-script" >> /etc/sysctl.conf
@@ -1805,30 +1763,28 @@ install_bbr()
     while :
     do
         echo -e "\\n\\n\\n"
-        tyblue "------------------请选择要使用的bbr版本------------------"
-        green  "  1. 安装/升级最新稳定版内核并启用bbr  (推荐)"
-        green  "  2. 安装/升级最新xanmod内核并启用bbr  (推荐)"
-        green  "  3. 安装/升级最新xanmod内核并启用bbr2 (推荐)"
-        tyblue "  4. 安装/升级最新版内核并启用bbr"
-        if version_ge $your_kernel_version 4.9; then
-            tyblue "  5. 启用bbr"
+        tyblue "---------------------BBR 加速管理---------------------"
+        green  "  1. 安装/升级最新稳定版内核并启用 BBR (推荐)"
+        green  "  2. 安装/升级最新 XanMod 内核并启用 BBR (推荐)"
+        tyblue "  3. 安装/升级最新版内核并启用 BBR"
+        if version_ge "${your_kernel_version%%-*}" 4.9; then
+            tyblue "  4. 启用 BBR"
         else
-            tyblue "  5. 升级内核启用bbr"
+            tyblue "  4. 升级内核并启用 BBR"
         fi
-        tyblue "  6. 启用bbr2"
-        tyblue "  7. 安装第三方内核并启用bbrplus/bbr魔改版/暴力bbr魔改版/锐速"
-        tyblue "  8. 更换队列算法"
-        tyblue "  9. 开启/关闭bbr2_ECN"
-        tyblue " 10. 卸载多余内核"
-        tyblue "  0. 退出bbr安装"
-        tyblue "------------------关于安装bbr加速的说明------------------"
-        green  " bbr拥塞算法可以大幅提升网络速度，建议启用"
+        tyblue "  5. 更换队列算法"
+        tyblue "  6. 卸载多余内核"
+        tyblue "  v. 查询 Ubuntu 主线最新内核版本"
+        tyblue "  0. 退出 BBR 管理"
+        tyblue "---------------------------------------------------------"
         yellow " 更换第三方内核可能造成系统不稳定，甚至无法开机"
         tyblue "---------------------------------------------------------"
         tyblue " 当前内核版本：${your_kernel_version}"
-        tyblue " 最新内核版本：${latest_kernel_version}"
-        tyblue " 当前内核是否支持bbr："
-        if version_ge $your_kernel_version 4.9; then
+        if [[ -n "$latest_kernel_version" ]]; then
+            tyblue " Ubuntu 主线最新版本：${latest_kernel_version}"
+        fi
+        tyblue " 当前内核版本是否达到 BBR 最低要求："
+        if version_ge "${your_kernel_version%%-*}" 4.9; then
             green "     是"
         else
             red "     否，需升级内核"
@@ -1836,38 +1792,30 @@ install_bbr()
         tyblue "   当前拥塞控制算法："
         local tcp_congestion_control
         tcp_congestion_control=$(sysctl net.ipv4.tcp_congestion_control | cut -d = -f 2 | awk '{print $1}')
-        if [[ "$tcp_congestion_control" =~ bbr|nanqinlang|tsunami ]]; then
-            if [ $tcp_congestion_control == nanqinlang ]; then
-                tcp_congestion_control="${tcp_congestion_control} \\033[35m(暴力bbr魔改版)"
-            elif [ $tcp_congestion_control == tsunami ]; then
-                tcp_congestion_control="${tcp_congestion_control} \\033[35m(bbr魔改版)"
-            fi
+        if [[ "$tcp_congestion_control" == bbr ]]; then
             green  "       ${tcp_congestion_control}"
         else
             tyblue "       ${tcp_congestion_control} \\033[31m(bbr未启用)"
         fi
         tyblue "   当前队列算法："
         green "       $(sysctl net.core.default_qdisc | cut -d = -f 2 | awk '{print $1}')"
-        tyblue "   当前bbr2_ECN："
-        if [ "$(cat /sys/module/tcp_bbr2/parameters/ecn_enable 2>/dev/null)" == "Y" ] && [ "$(sysctl net.ipv4.tcp_ecn | cut -d = -f 2 | awk '{print $1}')" == "1" ]; then
-            green  "       已启用"
-        else
-            blue   "       未启用"
-        fi
         echo
         local choice=""
-        while [[ ! "$choice" =~ ^(0|[1-9][0-9]*)$ ]] || ((choice>10))
-        do
-            read -p "您的选择是：" choice
+        while [[ ! "$choice" =~ ^[0-6vV]$ ]]; do
+            read -r -p "您的选择是：" choice || return 1
         done
-        if (( 1<=choice&&choice<=4 )); then
-            if (( choice==1 || choice==4 )) && ([[ "$release" == "ubuntu" ]] || [[ "$release" == "debian" ]] || [ $release == "deepin" ] || [[ "$release" == "other-debian" ]]) && ! dpkg-deb --help | grep -qw "zstd"; then
+        if [[ "$choice" == [vV] ]]; then
+            get_kernel_info
+            continue
+        fi
+        if (( 1<=choice && choice<=3 )); then
+            if (( choice==1 || choice==3 )) && ([[ "$release" == "ubuntu" ]] || [[ "$release" == "debian" ]] || [ $release == "deepin" ] || [[ "$release" == "other-debian" ]]) && ! dpkg-deb --help | grep -qw "zstd"; then
                 red    "当前系统dpkg不支持解压zst包，不支持安装此内核！"
                 green  "请更新系统，或选择使用其他系统，或选择安装xanmod内核"
-            elif (( choice==2 || choice==3 )) && ([ $release == "centos" ] || [[ "$release" == "centos-stream" ]] || [[ "$release" == "oracle" ]] || [ $release == "rhel" ] || [ $release == "fedora" ] || [ $release == "other-redhat" ]); then
+            elif (( choice==2 )) && ([ $release == "centos" ] || [[ "$release" == "centos-stream" ]] || [[ "$release" == "oracle" ]] || [ $release == "rhel" ] || [ $release == "fedora" ] || [ $release == "other-redhat" ]); then
                 red "xanmod内核仅支持Debian系的系统，如Ubuntu、Debian、deepin、UOS"
             else
-                if (( choice==1 || choice==4 )) && ([[ "$release" == "ubuntu" ]] || [[ "$release" == "debian" ]] || [ $release == "deepin" ] || [[ "$release" == "other-debian" ]]); then
+                if (( choice==1 || choice==3 )) && ([[ "$release" == "ubuntu" ]] || [[ "$release" == "debian" ]] || [ $release == "deepin" ] || [[ "$release" == "other-debian" ]]); then
                     check_important_dependence_installed "linux-base" ""
                     if ! version_ge "$(dpkg --list | grep '^[ '$'\t]*ii[ '$'\t][ '$'\t]*linux-base[ '$'\t]' | awk '{print $3}')" "4.5ubuntu1~16.04.1"; then
                         install_dependence linux-base
@@ -1882,20 +1830,15 @@ install_bbr()
                         fi
                     fi
                 fi
-                if (( choice==1 || choice==4 )) && ([[ "$release" == "ubuntu" ]] || [[ "$release" == "debian" ]] || [ $release == "deepin" ] || [[ "$release" == "other-debian" ]]) && ! version_ge "$(dpkg --list | grep '^[ '$'\t]*ii[ '$'\t][ '$'\t]*linux-base[ '$'\t]' | awk '{print $3}')" "4.5ubuntu1~16.04.1"; then
+                if (( choice==1 || choice==3 )) && ([[ "$release" == "ubuntu" ]] || [[ "$release" == "debian" ]] || [ $release == "deepin" ] || [[ "$release" == "other-debian" ]]) && ! version_ge "$(dpkg --list | grep '^[ '$'\t]*ii[ '$'\t][ '$'\t]*linux-base[ '$'\t]' | awk '{print $3}')" "4.5ubuntu1~16.04.1"; then
                     red    "当前系统版本过低，不支持安装此内核！"
                     green  "请使用新系统或选择安装xanmod内核"
                 else
-                    if [[ $choice -eq 3 ]]; then
-                        local temp_bbr=bbr2
-                    else
-                        local temp_bbr=bbr
-                    fi
-                    if ! ([ "$(sysctl net.ipv4.tcp_congestion_control | cut -d = -f 2 | awk '{print $1}')" == "$temp_bbr" ] && [ "$(grep '^[ '$'\t]*net.ipv4.tcp_congestion_control[ '$'\t]*=' "/etc/sysctl.conf" | tail -n 1 | cut -d = -f 2 | awk '{print $1}')" == "$temp_bbr" ] && [ "$(sysctl net.core.default_qdisc | cut -d = -f 2 | awk '{print $1}')" == "$(grep '^[ '$'\t]*net.core.default_qdisc[ '$'\t]*=' "/etc/sysctl.conf" | tail -n 1 | cut -d = -f 2 | awk '{print $1}')" ]); then
+                    if ! ([ "$(sysctl net.ipv4.tcp_congestion_control | cut -d = -f 2 | awk '{print $1}')" == "bbr" ] && [ "$(grep '^[ '$'\t]*net.ipv4.tcp_congestion_control[ '$'\t]*=' "/etc/sysctl.conf" | tail -n 1 | cut -d = -f 2 | awk '{print $1}')" == "bbr" ] && [ "$(sysctl net.core.default_qdisc | cut -d = -f 2 | awk '{print $1}')" == "$(grep '^[ '$'\t]*net.core.default_qdisc[ '$'\t]*=' "/etc/sysctl.conf" | tail -n 1 | cut -d = -f 2 | awk '{print $1}')" ]); then
                         sed -i '/^[ \t]*net.core.default_qdisc[ \t]*=/d' /etc/sysctl.conf
                         sed -i '/^[ \t]*net.ipv4.tcp_congestion_control[ \t]*=/d' /etc/sysctl.conf
                         echo 'net.core.default_qdisc = fq' >> /etc/sysctl.conf
-                        echo "net.ipv4.tcp_congestion_control = $temp_bbr" >> /etc/sysctl.conf
+                        echo "net.ipv4.tcp_congestion_control = bbr" >> /etc/sysctl.conf
                         sysctl -p
                     fi
                     if [ $in_install_update_xray_tls_web -eq 1 ]; then
@@ -1911,7 +1854,7 @@ install_bbr()
                     local temp_kernel_sh_url
                     if [[ $choice -eq 1 ]]; then
                         temp_kernel_sh_url="https://github.com/ywm/update-kernel/raw/master/update-kernel-stable.sh"
-                    elif [[ $choice -eq 4 ]]; then
+                    elif [[ $choice -eq 3 ]]; then
                         temp_kernel_sh_url="https://github.com/ywm/update-kernel/raw/master/update-kernel.sh"
                     else
                         temp_kernel_sh_url="https://github.com/ywm/xanmod-install/raw/main/xanmod-install.sh"
@@ -1920,19 +1863,23 @@ install_bbr()
                         red    "获取内核安装脚本失败"
                         yellow "按回车键继续或者按Ctrl+c终止"
                         read -r -s -n 1 || true
+                        continue
                     fi
                     chmod +x xanmod-install.sh
-                    ./xanmod-install.sh
-                    if [ "$(sysctl net.ipv4.tcp_congestion_control | cut -d = -f 2 | awk '{print $1}')" == "$temp_bbr" ] && [ "$(sysctl net.core.default_qdisc | cut -d = -f 2 | awk '{print $1}')" == "$(grep '^[ '$'\t]*net.core.default_qdisc[ '$'\t]*=' "/etc/sysctl.conf" | tail -n 1 | cut -d = -f 2 | awk '{print $1}')" ]; then
-                        green "--------------------$temp_bbr已安装--------------------"
+                    if ! ./xanmod-install.sh; then
+                        red "内核安装脚本执行失败"
+                        continue
+                    fi
+                    if [ "$(sysctl net.ipv4.tcp_congestion_control | cut -d = -f 2 | awk '{print $1}')" == "bbr" ] && [ "$(sysctl net.core.default_qdisc | cut -d = -f 2 | awk '{print $1}')" == "$(grep '^[ '$'\t]*net.core.default_qdisc[ '$'\t]*=' "/etc/sysctl.conf" | tail -n 1 | cut -d = -f 2 | awk '{print $1}')" ]; then
+                        green "--------------------bbr已安装--------------------"
                     else
-                        red "开启$temp_bbr失败"
+                        red "开启bbr失败"
                         red "如果刚安装完内核，请先重启"
-                        red "如果重启仍然无效，请尝试选项3"
+                        red "如果重启仍然无效，请尝试选项 4（启用 BBR）"
                     fi
                 fi
             fi
-        elif [[ $choice -eq 5 ]]; then
+        elif [[ $choice -eq 4 ]]; then
             if [ "$(sysctl net.ipv4.tcp_congestion_control | cut -d = -f 2 | awk '{print $1}')" == "bbr" ] && [ "$(grep '^[ '$'\t]*net.ipv4.tcp_congestion_control[ '$'\t]*=' "/etc/sysctl.conf" | tail -n 1 | cut -d = -f 2 | awk '{print $1}')" == "bbr" ] && [ "$(sysctl net.core.default_qdisc | cut -d = -f 2 | awk '{print $1}')" == "$(grep '^[ '$'\t]*net.core.default_qdisc[ '$'\t]*=' "/etc/sysctl.conf" | tail -n 1 | cut -d = -f 2 | awk '{print $1}')" ]; then
                 green "--------------------bbr已安装--------------------"
             else
@@ -1959,53 +1906,15 @@ install_bbr()
                         red    "获取bbr脚本失败"
                         yellow "按回车键继续或者按Ctrl+c终止"
                         read -r -s -n 1 || true
+                        continue
                     fi
                     chmod +x bbr.sh
                     ./bbr.sh
                 fi
             fi
-        elif [[ $choice -eq 6 ]]; then
-            if [ "$(sysctl net.ipv4.tcp_congestion_control | cut -d = -f 2 | awk '{print $1}')" == "bbr2" ] && [ "$(grep '^[ '$'\t]*net.ipv4.tcp_congestion_control[ '$'\t]*=' "/etc/sysctl.conf" | tail -n 1 | cut -d = -f 2 | awk '{print $1}')" == "bbr2" ] && [ "$(sysctl net.core.default_qdisc | cut -d = -f 2 | awk '{print $1}')" == "$(grep '^[ '$'\t]*net.core.default_qdisc[ '$'\t]*=' "/etc/sysctl.conf" | tail -n 1 | cut -d = -f 2 | awk '{print $1}')" ]; then
-                green "--------------------bbr2已安装--------------------"
-            else
-                sed -i '/^[ \t]*net.core.default_qdisc[ \t]*=/d' /etc/sysctl.conf
-                sed -i '/^[ \t]*net.ipv4.tcp_congestion_control[ \t]*=/d' /etc/sysctl.conf
-                echo 'net.core.default_qdisc = fq' >> /etc/sysctl.conf
-                echo 'net.ipv4.tcp_congestion_control = bbr2' >> /etc/sysctl.conf
-                sysctl -p
-                sleep 1s
-                if [ "$(sysctl net.ipv4.tcp_congestion_control | cut -d = -f 2 | awk '{print $1}')" == "bbr2" ] && [ "$(sysctl net.core.default_qdisc | cut -d = -f 2 | awk '{print $1}')" == "fq" ]; then
-                    green "--------------------bbr2已安装--------------------"
-                else
-                    red "启用bbr2失败"
-                    yellow "可能是内核不支持"
-                fi
-            fi
-        elif [[ $choice -eq 7 ]]; then
-            tyblue "提示：安装bbrplus/bbr魔改版/暴力bbr魔改版/锐速内核需要重启"
-            if [ $in_install_update_xray_tls_web -eq 1 ]; then
-                yellow " 重启后，请："
-                yellow "    1. 再次运行脚本，重复之前选过的选项"
-                yellow "    2. 到这一步时，再次选择这个选项完成 bbrplus/bbr魔改版/暴力bbr魔改版/锐速 剩余部分的安装"
-                yellow "    3. 选择 \"退出bbr安装\" 选项完成 Xray-TLS+Web 剩余部分的安装/升级"
-            else
-                yellow " 重启后，请再次运行脚本并选择这个选项完成 bbrplus/bbr魔改版/暴力bbr魔改版/锐速 剩余部分的安装"
-            fi
-            sleep 2s
-            yellow " 按回车键以继续。。。。"
-            read -r -s -n 1 || true
-            if ! wget -O tcp.sh "https://raw.githubusercontent.com/chiakge/Linux-NetSpeed/master/tcp.sh"; then
-                red    "获取脚本失败"
-                yellow "按回车键继续或者按Ctrl+c终止"
-                read -r -s -n 1 || true
-            fi
-            chmod +x tcp.sh
-            ./tcp.sh
-        elif [[ $choice -eq 8 ]]; then
+        elif [[ $choice -eq 5 ]]; then
             change_qdisc
-        elif [[ $choice -eq 9 ]]; then
-            enable_ecn
-        elif [[ $choice -eq 10 ]]; then
+        elif [[ $choice -eq 6 ]]; then
             tyblue " 该操作将会卸载除现在正在使用的内核外的其余内核"
             tyblue "    您正在使用的内核是：$(uname -r)"
             ask_if "是否继续？[y/n]" && remove_other_kernel
@@ -6939,8 +6848,8 @@ start_menu()
     green  "   2. 更新Xray-REALITY+Web"
     tyblue "   3. 检查更新/更新脚本"
     tyblue "   4. 更新系统组件"
-    tyblue "   5. 安装/更新bbr"
-    purple "         包含：bbr2/bbrplus/bbr魔改版/暴力bbr魔改版/锐速"
+    tyblue "   5. 安装/更新 BBR"
+    purple "         包含：内核升级、XanMod、队列算法管理"
     tyblue "   6. 安装/更新php"
     tyblue "   7. 更新Nginx"
     tyblue "   8. 更新Cloudreve"
